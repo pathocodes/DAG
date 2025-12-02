@@ -2,6 +2,7 @@ from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator
 from airflow.operators.email import EmailOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
 import pendulum
 import pandas as pd
 from sqlalchemy import create_engine, text
@@ -10,8 +11,9 @@ from sqlalchemy import create_engine, text
 POSTGRES_CONN_ID = "postgres_default"
 
 def create_exclude_table():
-    connection_string = POSTGRES_CONN_ID
-    engine = create_engine(connection_string)
+    # connection_string = POSTGRES_CONN_ID
+    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
+    engine = hook.get_sqlalchemy_engine()
     
     validation_query = f"""
         DROP TABLE IF EXISTS berlin_unified_data.excluded_tables_log CASCADE;
@@ -133,8 +135,10 @@ def create_exclude_table():
         conn.execute(text(validation_query))
 
 def create_unified_processed_tables():
-    connection_string = POSTGRES_CONN_ID
-    engine = create_engine(connection_string)
+    #connection_string = POSTGRES_CONN_ID
+    #engine = create_engine(connection_string)
+    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
+    engine = hook.get_sqlalchemy_engine()
     
     union_query = f"""
         DROP TABLE IF EXISTS berlin_unified_data.unified_pois CASCADE;
@@ -167,8 +171,10 @@ def create_unified_processed_tables():
 
 
 def insert_new_tables():
-    connection_string = POSTGRES_CONN_ID
-    engine = create_engine(connection_string)
+    #connection_string = POSTGRES_CONN_ID
+    #engine = create_engine(connection_string)
+    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
+    engine = hook.get_sqlalchemy_engine()
 
     valid_tables_sql = """
         SELECT table_name
