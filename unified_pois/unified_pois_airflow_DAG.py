@@ -127,7 +127,7 @@ def create_exclude_table():
             UNION ALL SELECT table_name, reason FROM fk_issues
         )
         -- Inserts all invalid tables into excluded_tables_log
-        INSERT INTO public.excluded_tables_log (table_name, reason)
+        INSERT INTO berlin_unified_data.excluded_tables_log (table_name, reason)
         SELECT table_name, reason FROM invalid_tables;
 """
     
