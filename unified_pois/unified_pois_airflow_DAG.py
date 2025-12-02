@@ -1,6 +1,7 @@
 from airflow import DAG
 from airflow.operators.empty import EmptyOperator
 from airflow.operators.python import PythonOperator
+from airflow.operators.email import EmailOperator
 import pendulum
 import pandas as pd
 from sqlalchemy import create_engine, text
@@ -10,8 +11,8 @@ DB_CONFIG = {
     'host': 'host.docker.internal',
     'port': 5433, 
     'database': 'layereddb', 
-    'user': '', # Update this
-    'password': '',  # Update this
+    'user': 'bianca_niemann', # Update this
+    'password': 'l8Dmv1owg4ZEVFl6c86f',  # Update this
 }
 
 def create_exclude_table():
@@ -19,10 +20,10 @@ def create_exclude_table():
     engine = create_engine(connection_string)
     
     validation_query = f"""
-        DROP TABLE IF EXISTS public.excluded_tables_log CASCADE;
+        DROP TABLE IF EXISTS berlin_unified_data.excluded_tables_log CASCADE;
 
         -- Create the excluded_tables_log table
-        CREATE TABLE public.excluded_tables_log (           -- Adding to public schema for now
+        CREATE TABLE berlin_unified_data.excluded_tables_log (           -- Adding to public schema for now
             table_name VARCHAR(255),
             reason VARCHAR(500),
             exclusion_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -142,10 +143,10 @@ def create_unified_processed_tables():
     engine = create_engine(connection_string)
     
     union_query = f"""
-        DROP TABLE IF EXISTS public.unified_pois CASCADE;
-        DROP TABLE IF EXISTS public.processed_tables_log CASCADE;
+        DROP TABLE IF EXISTS berlin_unified_data.unified_pois CASCADE;
+        DROP TABLE IF EXISTS berlin_unified_data.processed_tables_log CASCADE;
 
-        CREATE TABLE IF NOT EXISTS public.unified_pois (                           -- Adding to public schema for now
+        CREATE TABLE IF NOT EXISTS berlin_unified_data.unified_pois (                           -- Adding to public schema for now
             poi_id VARCHAR(50) PRIMARY KEY,
             name VARCHAR(200),
             layer VARCHAR(100),
@@ -160,7 +161,7 @@ def create_unified_processed_tables():
             nearest_pois JSONB
         );
 
-        CREATE TABLE IF NOT EXISTS public.processed_tables_log (                  -- Adding to public schema for now (Creates log of processed tables)
+        CREATE TABLE IF NOT EXISTS berlin_unified_data.processed_tables_log (                  -- Adding to public schema for now (Creates log of processed tables)
             table_name VARCHAR(255) PRIMARY KEY,
             processed_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -182,7 +183,7 @@ def insert_new_tables():
             AND table_name NOT ILIKE '%districts%'                                                                          -- doesn't need to be included in final table
             AND table_name NOT ILIKE '%neighborhoods%'                                                                      -- doesn't need to be included in final table
             AND table_name NOT IN (SELECT table_name FROM excluded_tables_log)                                              -- Exclude invalid tables
-            -- AND table_name IN ('bus_stops', 'tram_stops','galleries', 'food_markets','long_term_listings', 'banks', 'veterinary_clinics', 'doctors' )  -- This line is just for testing purposes so can load a few tables at a time 
+            AND table_name IN ('bus_stops', 'tram_stops','galleries', 'food_markets','long_term_listings', 'banks', 'veterinary_clinics', 'doctors' )  -- This line is just for testing purposes so can load a few tables at a time 
     ;
     """
 
@@ -255,7 +256,7 @@ def insert_new_tables():
                         ) AS nearest_pois
                     FROM all_pois ap
                 )
-                INSERT INTO public.unified_pois 
+                INSERT INTO berlin_unified_data.unified_pois 
                     (poi_id, name, layer, district_id, district, neighborhood_id, neighborhood, 
                      latitude, longitude, geometry, attributes, nearest_pois)
                 SELECT 
@@ -269,7 +270,7 @@ def insert_new_tables():
                     # Insert into processed_tables_log for each table separately
             for table in new_tables:
                 log_sql = f"""
-                    INSERT INTO public.processed_tables_log (table_name)
+                    INSERT INTO berlin_unified_data.processed_tables_log (table_name)
                     VALUES ('{table}') ON CONFLICT DO NOTHING;
                 """
                 conn.execute(text(log_sql))
@@ -277,7 +278,7 @@ def insert_new_tables():
 with DAG(
     dag_id="berlin_pipeline_unified2",
     start_date=pendulum.datetime(2025, 11, 1, tz="UTC"),
-    schedule="@weekly",
+    schedule="@hourly",
     catchup=False,
     tags=["berlin", "union", "postgres"],
 ) as dag:
