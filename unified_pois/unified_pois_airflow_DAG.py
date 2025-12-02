@@ -10,8 +10,8 @@ from sqlalchemy import create_engine, text
 DB_CONFIG = {
     'host': 'host.docker.internal',
     'port': 5433, 
-    'database': 'layereddb', 
-    'user': 'bianca_niemann', # Update this
+    'database': '', 
+    'user': '', # Update this
     'password': 'l8Dmv1owg4ZEVFl6c86f',  # Update this
 }
 
