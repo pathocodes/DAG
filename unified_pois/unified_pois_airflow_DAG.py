@@ -7,16 +7,10 @@ import pandas as pd
 from sqlalchemy import create_engine, text
 
 # Database connection
-DB_CONFIG = {
-    'host': 'host.docker.internal',
-    'port': 5433, 
-    'database': '', 
-    'user': '', # Update this
-    'password': 'l8Dmv1owg4ZEVFl6c86f',  # Update this
-}
+POSTGRES_CONN_ID = "postgres_default"
 
 def create_exclude_table():
-    connection_string = f"postgresql://{DB_CONFIG['user']}:{DB_CONFIG['password']}@{DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['database']}"
+    connection_string = POSTGRES_CONN_ID
     engine = create_engine(connection_string)
     
     validation_query = f"""
@@ -139,7 +133,7 @@ def create_exclude_table():
         conn.execute(text(validation_query))
 
 def create_unified_processed_tables():
-    connection_string = f"postgresql://{DB_CONFIG['user']}:{DB_CONFIG['password']}@{DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['database']}"
+    connection_string = POSTGRES_CONN_ID
     engine = create_engine(connection_string)
     
     union_query = f"""
@@ -173,7 +167,7 @@ def create_unified_processed_tables():
 
 
 def insert_new_tables():
-    connection_string = f"postgresql://{DB_CONFIG['user']}:{DB_CONFIG['password']}@{DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['database']}"
+    connection_string = POSTGRES_CONN_ID
     engine = create_engine(connection_string)
 
     valid_tables_sql = """
