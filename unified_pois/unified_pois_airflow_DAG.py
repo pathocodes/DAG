@@ -1,25 +1,30 @@
 from airflow import DAG
-from airflow.operators.empty import EmptyOperator
-from airflow.operators.python import PythonOperator
-from airflow.operators.email import EmailOperator
-from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.providers.postgres.operators.postgres import PostgresOperator 
 import pendulum
 import pandas as pd
-from sqlalchemy import create_engine, text
 
 # Database connection
 POSTGRES_CONN_ID = "postgres_default"
 
-def create_exclude_table():
-    # connection_string = POSTGRES_CONN_ID
-    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
-    engine = hook.get_sqlalchemy_engine()
-    
-    validation_query = f"""
+with DAG(
+    dag_id="berlin_unified_DAG",
+    start_date=pendulum.datetime(2025, 11, 1, tz="UTC"),
+    schedule=None,
+    catchup=False,
+    tags=["berlin", "union", "postgres"],
+) as dag:
+
+   
+    # Task 1: Create target table and excluded tables log
+    create_target_table = PostgresOperator(
+        task_id="create_exclude_table",
+        postgres_conn_id="postgres_default",
+        sql="""
+
         DROP TABLE IF EXISTS berlin_unified_data.excluded_tables_log CASCADE;
 
         -- Create the excluded_tables_log table
-        CREATE TABLE berlin_unified_data.excluded_tables_log (           -- Adding to public schema for now
+        CREATE TABLE berlin_unified_data.excluded_tables_log (           -- Adding to the berlin_unified_data schema
             table_name VARCHAR(255),
             reason VARCHAR(500),
             exclusion_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -129,22 +134,19 @@ def create_exclude_table():
         -- Inserts all invalid tables into excluded_tables_log
         INSERT INTO berlin_unified_data.excluded_tables_log (table_name, reason)
         SELECT table_name, reason FROM invalid_tables;
-"""
-    
-    with engine.begin() as conn:
-        conn.execute(text(validation_query))
+        ;
+        """,
+    )
 
-def create_unified_processed_tables():
-    #connection_string = POSTGRES_CONN_ID
-    #engine = create_engine(connection_string)
-    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
-    engine = hook.get_sqlalchemy_engine()
-    
-    union_query = f"""
+    # Task 2: Create unified_pois and processed_tables_log tables
+    union_insert = PostgresOperator(
+        task_id="create_unified_processed_tables",
+        postgres_conn_id="postgres_default",
+        sql="""
         DROP TABLE IF EXISTS berlin_unified_data.unified_pois CASCADE;
         DROP TABLE IF EXISTS berlin_unified_data.processed_tables_log CASCADE;
 
-        CREATE TABLE IF NOT EXISTS berlin_unified_data.unified_pois (                           -- Adding to public schema for now
+        CREATE TABLE IF NOT EXISTS berlin_unified_data.unified_pois (                           -- Adding to berlin_unified_data schema 
             poi_id VARCHAR(50) PRIMARY KEY,
             name VARCHAR(200),
             layer VARCHAR(100),
@@ -159,45 +161,32 @@ def create_unified_processed_tables():
             nearest_pois JSONB
         );
 
-        CREATE TABLE IF NOT EXISTS berlin_unified_data.processed_tables_log (                  -- Adding to public schema for now (Creates log of processed tables)
+        CREATE TABLE IF NOT EXISTS berlin_unified_data.processed_tables_log (                  -- Adding to berlin_unified_data schema (Creates log of processed tables)
             table_name VARCHAR(255) PRIMARY KEY,
             processed_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
     ;
     """
-    with engine.begin() as conn:
-        conn.execute(text(union_query))
-
-
-def insert_new_tables():
-    #connection_string = POSTGRES_CONN_ID
-    #engine = create_engine(connection_string)
-    hook = PostgresHook(postgres_conn_id=POSTGRES_CONN_ID)
-    engine = hook.get_sqlalchemy_engine()
-
-    valid_tables_sql = """
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = 'berlin_source_data'
-            AND table_name NOT ILIKE '%districts%'                                                                          -- doesn't need to be included in final table
-            AND table_name NOT ILIKE '%neighborhoods%'                                                                      -- doesn't need to be included in final table
-            AND table_name NOT IN (SELECT table_name FROM excluded_tables_log)                                              -- Exclude invalid tables
-            AND table_name IN ('bus_stops', 'tram_stops','galleries', 'food_markets','long_term_listings', 'banks', 'veterinary_clinics', 'doctors' )  -- This line is just for testing purposes so can load a few tables at a time 
-    ;
-    """
-
-    with engine.begin() as conn:
-        new_tables = [row[0] for row in conn.execute(text(valid_tables_sql))]
-
-        if new_tables:
-            union_queries = []
-            for table in new_tables:
-                union_queries.append(f"""
+    )
+    # Task 3: Insert data from valid tables into unified_pois
+    rows_insert = PostgresOperator(
+    task_id="insert_new_tables",
+    postgres_conn_id="postgres_default",
+    sql="""
+        DO $$
+        DECLARE
+            union_sql TEXT;
+            final_sql TEXT;
+        BEGIN
+            -- Build the UNION ALL query dynamically from valid tables
+            SELECT string_agg(
+                format(
+                    $f$
                     SELECT 
-                        CONCAT(SUBSTRING('{table}' FROM 1 FOR 4), '-', t.id) AS poi_id,
+                        CONCAT(SUBSTRING('%s' FROM 1 FOR 4), '-', t.id) AS poi_id,
                         t.name,
-                        '{table}' AS layer,
+                        '%s' AS layer,
                         t.district_id,
                         t.district,
                         t.neighborhood_id,
@@ -206,16 +195,30 @@ def insert_new_tables():
                         t.longitude,
                         ST_SetSRID(ST_GeomFromEWKT(t.geometry), 4326) AS geometry,
                         (to_jsonb(t) - 'id' - 'name' - 'district_id' - 'neighborhood_id' - 'latitude' - 'longitude' - 'geometry') AS attributes
-                    FROM berlin_source_data.{table} t
-                """)
-            union_sql = " UNION ALL ".join(union_queries)
-
-            insert_sql = f"""
-                WITH all_pois AS (
-                    {union_sql}
+                    FROM berlin_source_data.%I t
+                    $f$,
+                    table_name, table_name, table_name
                 ),
+                ' UNION ALL '
+            ) INTO union_sql
+            FROM information_schema.tables
+            WHERE table_schema = 'berlin_source_data'
+            AND table_name NOT ILIKE '%districts%'
+            AND table_name NOT ILIKE '%neighborhoods%'
+            AND table_name NOT IN (SELECT table_name FROM berlin_unified_data.excluded_tables_log)
+            AND table_name IN ( 'bus_stops','banks', 'galleries','food_markets','long_term_listings', 'veterinary_clinics');  -- Remove this line after testing
+
+            -- Exit if no valid tables
+            IF union_sql IS NULL THEN
+                RAISE NOTICE 'No valid tables found to process';
+                RETURN;
+            END IF;
+
+            -- Build final SQL with nearest POIs using LATERAL
+        final_sql := '
+                WITH all_pois AS (' || union_sql || '),
                 unique_layers AS (
-                    SELECT DISTINCT layer FROM all_pois WHERE layer <> 'long_term_listings'
+                    SELECT DISTINCT layer FROM all_pois WHERE layer <> ''long_term_listings''
                 ),
                 pois_with_nearest AS (
                     SELECT 
@@ -230,76 +233,64 @@ def insert_new_tables():
                         ap.longitude,
                         ap.geometry,
                         ap.attributes,
-                        (
-                            SELECT jsonb_object_agg(layername, nearestinfo)
-                            FROM (
-                                SELECT 
-                                    ul.layer AS layername,
-                                    (
-                                        SELECT jsonb_build_object(
-                                            'id', p.poi_id,
-                                            'name', p.name,
-                                            'distance', ST_Distance(ap.geometry, p.geometry),
-                                            'address', jsonb_build_object(
-                                                'street', p.attributes->>'street',
-                                                'housenumber', p.attributes->>'housenumber'
-                                            )
-                                        )
-                                        FROM all_pois p
-                                        WHERE p.layer = ul.layer 
-                                        ORDER BY ap.geometry <-> p.geometry
-                                        LIMIT 1
-                                    ) AS nearestinfo
+                        CASE 
+                            WHEN ap.layer = ''long_term_listings'' THEN (
+                                SELECT jsonb_object_agg(ul.layer, nearest_info)
                                 FROM unique_layers ul
-                                WHERE ap.layer = 'long_term_listings' AND ul.layer <> 'long_term_listings'
-                            ) AS layer_nearest
-                        ) AS nearest_pois
+                                LEFT JOIN LATERAL (
+                                    SELECT jsonb_build_object(
+                                        ''id'', p.poi_id,
+                                        ''name'', p.name,
+                                        ''distance'', ST_Distance(ap.geometry, p.geometry),
+                                        ''address'', jsonb_build_object(
+                                            ''street'', p.attributes->>''street'',
+                                            ''housenumber'', p.attributes->>''housenumber''
+                                        )
+                                    ) AS nearest_info
+                                    FROM all_pois p
+                                    WHERE p.layer = ul.layer
+                                    ORDER BY ap.geometry <-> p.geometry
+                                    LIMIT 1
+                                ) AS nearest_per_layer ON TRUE
+                            )
+                            ELSE NULL
+                        END AS nearest_pois
                     FROM all_pois ap
                 )
-                INSERT INTO berlin_unified_data.unified_pois 
+                INSERT INTO berlin_unified_data.unified_pois
                     (poi_id, name, layer, district_id, district, neighborhood_id, neighborhood, 
-                     latitude, longitude, geometry, attributes, nearest_pois)
+                    latitude, longitude, geometry, attributes, nearest_pois)
                 SELECT 
                     poi_id, name, layer, district_id, district, neighborhood_id, neighborhood,
                     latitude, longitude, geometry, attributes, nearest_pois
                 FROM pois_with_nearest;
-            """
 
-            conn.execute(text(insert_sql))
+                -- Log processed tables
+                INSERT INTO berlin_unified_data.processed_tables_log (table_name)
+                SELECT DISTINCT layer
+                FROM berlin_unified_data.unified_pois
 
-                    # Insert into processed_tables_log for each table separately
-            for table in new_tables:
-                log_sql = f"""
-                    INSERT INTO berlin_unified_data.processed_tables_log (table_name)
-                    VALUES ('{table}') ON CONFLICT DO NOTHING;
-                """
-                conn.execute(text(log_sql))
+                ON CONFLICT DO NOTHING;
+            ';
 
-with DAG(
-    dag_id="berlin_pipeline_unified2",
-    start_date=pendulum.datetime(2025, 11, 1, tz="UTC"),
-    schedule="@hourly",
-    catchup=False,
-    tags=["berlin", "union", "postgres"],
-) as dag:
+            -- Execute the final SQL
+            EXECUTE final_sql;
 
-    start = EmptyOperator(task_id="start")
+            RAISE NOTICE 'Successfully inserted POIs from dynamic tables';
+        END;
+        $$;
+    """
+)
+    # Task 4: Grant permissions to data_team role
+    grant_permissions = PostgresOperator(
+        task_id="grant_permissions",
+        postgres_conn_id="postgres_default",
+        sql="""
+            ALTER SCHEMA berlin_unified_data OWNER TO data_team;
+            ALTER TABLE berlin_unified_data.excluded_tables_log OWNER TO data_team;
+            ALTER TABLE berlin_unified_data.processed_tables_log OWNER TO data_team;
+            ALTER TABLE berlin_unified_data.unified_pois OWNER TO data_team;
+        """
+)
 
-    create_target_table = PythonOperator(
-        task_id="create_exclude_table",
-        python_callable=create_exclude_table,
-    )
-
-    union_insert = PythonOperator(
-        task_id="create_unified_processed_tables",
-        python_callable=create_unified_processed_tables,
-    )
-
-    rows_insert = PythonOperator(
-        task_id="insert_new_tables",
-        python_callable=insert_new_tables,
-    )    
-
-    end = EmptyOperator(task_id="end")
-
-    start >> create_target_table >> union_insert >> rows_insert >> end
+    create_target_table >> union_insert >> rows_insert >> grant_permissions
