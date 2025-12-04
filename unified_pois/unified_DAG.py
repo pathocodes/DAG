@@ -205,7 +205,7 @@ with DAG(
             WHERE table_schema = 'berlin_source_data'
             AND table_name NOT ILIKE '%districts%'
             AND table_name NOT ILIKE '%neighborhoods%'
-            AND table_name NOT IN (SELECT table_name FROM berlin_unified_data.excluded_tables_log)
+            AND table_name NOT IN (SELECT table_name FROM berlin_unified_data.excluded_tables_log);
 
             -- Exit if no valid tables
             IF union_sql IS NULL THEN
